@@ -10,10 +10,21 @@ android {
         applicationId = "app.cleanmap"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        val build = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.2.$build"
     }
-    signingConfigs { getByName("debug") { storeFile = file("debug.keystore") } }
+    // A private key from repository secrets when present, otherwise the test key in the repo
+    signingConfigs {
+        create("release") {
+            val own = System.getenv("KEYSTORE_FILE")
+            storeFile = if (own != null) file(own) else file("debug.keystore")
+            storePassword = if (own != null) System.getenv("KEYSTORE_PASSWORD") else "android"
+            keyAlias = if (own != null) System.getenv("KEY_ALIAS") else "androiddebugkey"
+            keyPassword = storePassword
+        }
+    }
+    buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("release") } }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

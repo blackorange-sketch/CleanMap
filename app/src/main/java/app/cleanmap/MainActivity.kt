@@ -10,8 +10,13 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
@@ -45,7 +50,7 @@ fun App(resumes: Int) {
     var busy by remember { mutableStateOf(false) }
     var round by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(filesOk, usageOk, shizuku, round) {
+    LaunchedEffect(filesOk, usageOk, shizuku, round, resumes) {
         busy = true
         scan = withContext(Dispatchers.IO) {
             val (total, free) = Scanner.space()
@@ -68,12 +73,59 @@ fun App(resumes: Int) {
         ctx.startActivity(Intent(action).apply { data = uri })
     }
 
+    val scope = rememberCoroutineScope()
+    val snack = remember { SnackbarHostState() }
+    var trash by remember { mutableStateOf(emptyList<Trashed>()) }
+    LaunchedEffect(filesOk, round) { if (filesOk) trash = withContext(Dispatchers.IO) { Trash.list() } }
+
+    fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
+    fun work(block: suspend () -> Unit) {
+        scope.launch {
+            busy = true
+            runCatching { block() }.onFailure { toast("Не вдалося: ${it.message}") }
+            busy = false
+            round++
+        }
+    }
+    fun shell(done: String, block: (IShellService) -> Boolean) = work {
+        val ok = withContext(Dispatchers.IO) { Shizu.service()?.let(block) == true }
+        toast(if (ok) done else "Не вдалося. Перевірте Shizuku")
+    }
+
+    val actions = Actions(
+        trash = { items ->
+            work {
+                val moved = withContext(Dispatchers.IO) { Trash.put(ctx, items) }
+                if (moved.size < items.size) toast("Не переміщено: ${items.size - moved.size}")
+                if (moved.isNotEmpty()) scope.launch {
+                    val result = snack.showSnackbar(
+                        "У кошику: ${moved.size}", "Скасувати", duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) work {
+                        withContext(Dispatchers.IO) { moved.forEach { Trash.restore(ctx, it) } }
+                    }
+                }
+            }
+        },
+        restore = { item ->
+            work {
+                if (!withContext(Dispatchers.IO) { Trash.restore(ctx, item) }) toast("Не вдалося відновити")
+            }
+        },
+        erase = { items -> work { withContext(Dispatchers.IO) { Trash.erase(items) } } },
+        settings = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it"))) },
+        uninstall = { ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$it"))) },
+        clearCache = { pkg -> shell("Зовнішній кеш очищено") { it.clearExternalCache(pkg) } },
+        clearData = { pkg -> shell("Дані очищено") { it.clearData(pkg) } },
+        trimCaches = { shell("Кеш очищено") { it.trimCaches() } }
+    )
+
     Screen(
         scan = scan, busy = busy, filesOk = filesOk, usageOk = usageOk, shizuku = shizuku,
         onRefresh = { round++ },
         onFilesPermission = { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) },
         onUsagePermission = { open(Settings.ACTION_USAGE_ACCESS_SETTINGS, own = false) },
         onShizuku = { if (shizuku == Shizu.State.NO_PERMISSION) Shizuku.requestPermission(1) else round++ },
-        onApp = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it"))) }
+        trash = trash, snack = snack, actions = actions
     )
 }

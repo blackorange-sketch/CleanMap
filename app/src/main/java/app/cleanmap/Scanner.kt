@@ -35,7 +35,7 @@ fun category(name: String) = when (name.substringAfterLast('.', "").lowercase())
 object Scanner {
     fun files(root: File = Environment.getExternalStorageDirectory()): List<FileItem> =
         root.walkTopDown()
-            .onEnter { !Files.isSymbolicLink(it.toPath()) && it != File(root, "Android/data") && it != File(root, "Android/obb") }
+            .onEnter { !Files.isSymbolicLink(it.toPath()) && it != File(root, "Android/data") && it != File(root, "Android/obb") && it.path != TRASH }
             .filter { it.isFile }
             .map { FileItem(it.path, it.name, it.length(), it.lastModified()) }
             .toList()
