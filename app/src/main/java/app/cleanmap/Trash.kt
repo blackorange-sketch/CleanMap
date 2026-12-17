@@ -4,8 +4,8 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import java.io.File
 
-val ROOT = "/storage/emulated/0"
-val TRASH = "$ROOT/.CleanMapTrash"
+const val ROOT = "/storage/emulated/0"
+const val TRASH = "$ROOT/.CleanMapTrash"
 
 data class Node(val path: String, val name: String, val size: Long, val modified: Long, val dir: Boolean)
 data class Trashed(val slot: String, val origin: String, val size: Long)

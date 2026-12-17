@@ -4,7 +4,6 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.system.exitProcess
 
-private const val ROOT = "/storage/emulated/0"
 
 /** Runs in a Shizuku process with shell rights, so it can reach Android/data. */
 class ShellService : IShellService.Stub() {
