@@ -32,6 +32,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk CleanMap.apk
-          gh release create "v0.2.${{ github.run_number }}" CleanMap.apk \
-            --target "$GITHUB_SHA" --title "CleanMap 0.2.${{ github.run_number }}" \
-            --notes "Папки, кошик із відновленням, очищення кешу та даних через Shizuku."
+          gh release create "v0.3.${{ github.run_number }}" CleanMap.apk \
+            --target "$GITHUB_SHA" --title "CleanMap 0.3.${{ github.run_number }}" \
+            --notes "Прогрес сканування, швидший повторний запуск, великі кнопки, мініатюри та галочки."

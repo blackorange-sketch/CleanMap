@@ -2,6 +2,15 @@ package app.cleanmap
 
 import android.text.format.DateUtils
 import android.text.format.Formatter
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import android.media.ThumbnailUtils
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.draw.clip
@@ -51,13 +60,13 @@ private fun ago(time: Long) =
 class Actions(
     val trash: (List<Node>) -> Unit, val restore: (Trashed) -> Unit, val erase: (List<Trashed>) -> Unit,
     val settings: (String) -> Unit, val uninstall: (String) -> Unit, val clearCache: (String) -> Unit,
-    val clearData: (String) -> Unit, val trimCaches: () -> Unit
+    val clearData: (String) -> Unit, val trimCaches: () -> Unit, val view: (String) -> Unit
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Screen(
-    scan: Scan, busy: Boolean, filesOk: Boolean, usageOk: Boolean, shizuku: Shizu.State,
+    scan: Scan, progress: Progress, working: Boolean, filesOk: Boolean, usageOk: Boolean, shizuku: Shizu.State,
     onRefresh: () -> Unit, onFilesPermission: () -> Unit, onUsagePermission: () -> Unit,
     onShizuku: () -> Unit, trash: List<Trashed>, snack: SnackbarHostState, actions: Actions
 ) {
@@ -66,46 +75,66 @@ fun Screen(
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var folder by rememberSaveable { mutableStateOf(ROOT) }
     BackHandler(tab != 0 && (tab != 1 || mode != 0 || folder == ROOT)) { tab = 0 }
+    val titles = listOf("CleanMap", "Файли", "Застосунки", "Кошик")
 
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
-            TopAppBar(title = { Text(if (tab == 3) "Кошик" else "CleanMap") }, actions = {
-                TextButton(onRefresh) { Text("Оновити") }
-                TextButton({ tab = 3 }) { Text(if (trash.isEmpty()) "Кошик" else "Кошик (${trash.size})") }
+            TopAppBar(title = { Text(titles[tab]) }, actions = {
+                FilledTonalButton(onRefresh, Modifier.padding(end = 12.dp), enabled = !progress.running) {
+                    Text(if (progress.running) "Сканую…" else "Оновити")
+                }
             })
         },
         bottomBar = {
             NavigationBar {
-                listOf("Огляд" to "◔", "Файли" to "▤", "Застосунки" to "▦").forEachIndexed { i, (name, icon) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(icon) }, label = { Text(name) })
+                val tabs = listOf(
+                    "Огляд" to R.drawable.nav_home, "Файли" to R.drawable.nav_files,
+                    "Програми" to R.drawable.nav_apps,
+                    (if (trash.isEmpty()) "Кошик" else "Кошик (${trash.size})") to R.drawable.nav_trash
+                )
+                tabs.forEachIndexed { i, (name, icon) ->
+                    NavigationBarItem(
+                        selected = tab == i, onClick = { tab = i },
+                        icon = { Icon(painterResource(icon), null, Modifier.size(34.dp)) },
+                        label = { Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+                    )
                 }
             }
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (progress.running && tab != 0) Text(
+                progress.short(), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary
+            )
             Crossfade(tab, label = "tab") { current ->
                 when (current) {
                     0 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
                         item { Ring(scan) }
-                        if (!filesOk) item { Ask("Дати доступ до файлів", onFilesPermission) }
-                        if (!usageOk) item { Ask("Дати доступ до статистики", onUsagePermission) }
+                        item { AnimatedVisibility(progress.running) { ScanCard(progress, filesOk, usageOk, shizuku) } }
+                        if (!filesOk) item { Ask("1. Дати доступ до файлів", onFilesPermission) }
+                        if (!usageOk) item { Ask("2. Дати доступ до статистики програм", onUsagePermission) }
                         if (shizuku != Shizu.State.READY) item {
-                            Ask(if (shizuku == Shizu.State.OFF) "Запустіть Shizuku й торкніться тут" else "Дозволити Shizuku", onShizuku)
+                            Ask(if (shizuku == Shizu.State.OFF) "3. Запустіть Shizuku й торкніться тут" else "3. Дозволити Shizuku", onShizuku)
                         }
-                        items(scan.categories.entries.sortedByDescending { it.value }.toList(), key = { it.key }) {
-                            Entry(it.key, "", it.value, scan.total, onClick = {
-                                when (it.key) {
-                                    "Застосунки" -> tab = 2
-                                    "Android/data та obb" -> { folder = "$ROOT/Android/data"; mode = 0; tab = 1 }
-                                    else -> { type = it.key; mode = 1; tab = 1 }
-                                }
+                        val rows = categories(scan)
+                        if (rows.isNotEmpty()) item { Header("Що займає місце (торкніться)") }
+                        items(rows, key = { it.first }) { (name, bytes) ->
+                            Entry(name, "", bytes, scan.total, leading = { Badge(emoji(name)) }, onClick = {
+                                if (name == "Програми") tab = 2 else { type = name; mode = 1; tab = 1 }
                             })
+                        }
+                        if (scan.androidDirs > 0) item {
+                            Header("Дані програм та ігор")
+                            Entry(
+                                "Android/data та obb", "Частково вже враховано в «Програми»", scan.androidDirs, scan.total,
+                                leading = { Badge("🎮") }, onClick = { folder = "$ROOT/Android"; mode = 0; tab = 1 }
+                            )
                         }
                     }
                     1 -> Files(
-                        scan.files, busy, mode, { mode = it }, folder, { folder = it },
+                        scan.files, progress.files, mode, { mode = it }, folder, { folder = it },
                         type, { type = it }, actions
                     )
                     2 -> AppList(scan.apps, shizuku == Shizu.State.READY, actions)
@@ -113,6 +142,92 @@ fun Screen(
                 }
             }
         }
+    }
+}
+
+private fun categories(scan: Scan): List<Pair<String, Long>> {
+    val map = HashMap<String, Long>()
+    scan.files.forEach { map.merge(category(it.name), it.size, Long::plus) }
+    if (scan.apps.isNotEmpty()) map["Програми"] = scan.apps.sumOf { it.total }
+    return map.toList().sortedByDescending { it.second }
+}
+
+private fun emoji(category: String) = when (category) {
+    "Фото" -> "🖼"
+    "Відео" -> "🎬"
+    "Аудіо" -> "🎵"
+    "APK" -> "📦"
+    "Архіви" -> "🗜"
+    "Документи" -> "📄"
+    "Ігри та образи" -> "🎮"
+    "Програми" -> "📱"
+    else -> "❔"
+}
+
+@Composable
+private fun Header(text: String) =
+    Text(text, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
+
+@Composable
+private fun Badge(symbol: String) = Box(
+    Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+    contentAlignment = Alignment.Center
+) { Text(symbol, style = MaterialTheme.typography.headlineSmall) }
+
+/** Photo or video preview, app icon, or a type symbol. */
+@Composable
+private fun Preview(node: Node) {
+    val kind = category(node.name)
+    val image by produceState<ImageBitmap?>(null, node.path) {
+        if (!node.dir && (kind == "Фото" || kind == "Відео")) value = withContext(Dispatchers.IO) {
+            runCatching {
+                val box = android.util.Size(160, 160)
+                val file = java.io.File(node.path)
+                (if (kind == "Фото") ThumbnailUtils.createImageThumbnail(file, box, null)
+                else ThumbnailUtils.createVideoThumbnail(file, box, null)).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    image?.let {
+        Image(it, null, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+    } ?: Badge(if (node.dir) "📁" else emoji(kind))
+}
+
+@Composable
+private fun AppIcon(pkg: String) {
+    val pm = LocalContext.current.packageManager
+    val image by produceState<ImageBitmap?>(null, pkg) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { pm.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap() }.getOrNull()
+        }
+    }
+    image?.let { Image(it, null, Modifier.size(52.dp)) } ?: Badge("📱")
+}
+
+@Composable
+private fun ScanCard(p: Progress, filesOk: Boolean, usageOk: Boolean, shizuku: Shizu.State) =
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Сканую пам'ять…", style = MaterialTheme.typography.titleLarge)
+            if (usageOk) Step(
+                "Програми", if (p.apps) "${p.appDone} з ${p.appAll}" else "готово", p.apps,
+                if (p.appAll > 0) p.appDone.toFloat() / p.appAll else 0f
+            )
+            if (filesOk) Step("Файли", "${p.fileCount} шт · ${size(p.fileBytes)}", p.files, null)
+            if (shizuku == Shizu.State.READY) Step("Дані ігор (Android/data)", if (p.android) "рахую…" else "готово", p.android, null)
+            Text("Результати з'являються поступово, можна вже дивитися.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+@Composable
+private fun Step(name: String, detail: String, running: Boolean, part: Float?) = Column {
+    Row {
+        Text((if (running) "⏳ " else "✅ ") + name, Modifier.weight(1f))
+        Text(detail, color = MaterialTheme.colorScheme.primary)
+    }
+    if (running) {
+        val bar = Modifier.fillMaxWidth().padding(top = 6.dp).height(8.dp)
+        if (part != null) LinearProgressIndicator(progress = { part }, modifier = bar) else LinearProgressIndicator(bar)
     }
 }
 
@@ -144,7 +259,8 @@ private fun Ask(text: String, onClick: () -> Unit) =
 @Composable
 private fun Entry(
     title: String, subtitle: String, bytes: Long, max: Long, modifier: Modifier = Modifier,
-    selected: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit = {}
+    selected: Boolean = false, onCheck: (() -> Unit)? = null, leading: @Composable () -> Unit = {},
+    onClick: () -> Unit = {}
 ) {
     val part by animateFloatAsState(if (max > 0) (bytes.toFloat() / max).coerceIn(0f, 1f) else 0f, tween(600), label = "bar")
     val color by animateColorAsState(
@@ -153,17 +269,20 @@ private fun Entry(
     )
     Card(
         modifier.fillMaxWidth().padding(vertical = 4.dp).clip(CardDefaults.shape)
-            .combinedClickable(onClick = onClick, onLongClick = onLong),
+            .combinedClickable(onClick = onClick, onLongClick = onCheck),
         colors = CardDefaults.cardColors(containerColor = color)
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Row {
-                Text((if (selected) "✓ " else "") + title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.width(8.dp))
-                Text(size(bytes), color = MaterialTheme.colorScheme.primary)
+        Row(Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            leading()
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                if (subtitle.isNotEmpty()) Text(
+                    subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
+                )
+                Text(size(bytes), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                LinearProgressIndicator(progress = { part }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             }
-            if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
-            LinearProgressIndicator(progress = { part }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            if (onCheck != null) Checkbox(selected, { onCheck() }) else Spacer(Modifier.width(8.dp))
         }
     }
 }
@@ -209,7 +328,7 @@ private fun Files(
     val shell = mode == 0 && needsShell(folder)
 
     var nodes by remember { mutableStateOf(emptyList<Node>()) }
-    LaunchedEffect(files, busy, mode, folder, type, age) {
+    LaunchedEffect(files, mode, folder, type, age) {
         nodes = withContext(Dispatchers.IO) {
             when {
                 shell -> Shizu.service()?.list(folder).orEmpty().map {
@@ -238,31 +357,38 @@ private fun Files(
         Chips(listOf("Папки", "Найбільші", "Старі"), mode, onMode)
         if (mode == 2) Chips(listOf("3 міс+", "6 міс+", "Рік+"), age) { age = it }
         if (mode != 0) {
-            val types = listOf("Усі типи", "Фото", "Відео", "Аудіо", "APK", "Архіви", "Документи", "Інші файли")
+            val types = listOf("Усі типи", "Фото", "Відео", "Ігри та образи", "Архіви", "APK", "Аудіо", "Документи", "Інші файли")
             Chips(types, types.indexOf(type).coerceAtLeast(0)) { onType(if (it == 0) null else types[it]) }
         } else Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (folder != ROOT) TextButton({ onFolder(folder.substringBeforeLast('/')) }) { Text("← Назад") }
             Text(short(folder), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
-            "Дотик відкриває папку, довгий дотик вибирає", Modifier.padding(horizontal = 16.dp),
+            "Галочка: вибрати для видалення. Дотик: відкрити.", Modifier.padding(horizontal = 16.dp),
             style = MaterialTheme.typography.bodySmall
         )
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp)) {
             val max = nodes.firstOrNull()?.size ?: 0
+            if (nodes.isEmpty()) item { Text(if (busy) "Зачекайте, ще сканую…" else "Тут нічого немає") }
             items(nodes, key = { it.path }) { n ->
-                val date = if (n.modified > 0) "змінено ${ago(n.modified)}" else "потрібен Shizuku"
-                val sub = if (mode == 0) date else "${short(n.path.substringBeforeLast('/'))} · $date"
+                val date = if (n.modified > 0) ago(n.modified) else "потрібен Shizuku"
+                val parent = short(n.path.substringBeforeLast('/')).split('/').takeLast(2).joinToString("/")
+                val sub = if (n.dir) "Папка · відкрити ›" else if (mode == 0) date else "📁 $parent · $date"
                 Entry(
-                    (if (n.dir) "📁 " else "") + n.name, sub, n.size, max, Modifier.animateItem(),
-                    selected = n.path in picked, onLong = { toggle(n) },
-                    onClick = { if (picked.isEmpty() && n.dir) onFolder(n.path) else toggle(n) }
+                    n.name, sub, n.size, max, Modifier.animateItem(),
+                    selected = n.path in picked, onCheck = { toggle(n) }, leading = { Preview(n) },
+                    onClick = {
+                        if (n.dir) onFolder(n.path) else if (needsShell(n.path)) toggle(n) else actions.view(n.path)
+                    }
                 )
             }
         }
         AnimatedVisibility(picked.isNotEmpty()) {
-            Button({ actions.trash(picked.values.toList()); picked = emptyMap() }, Modifier.fillMaxWidth().padding(16.dp)) {
-                Text("У кошик: ${picked.size} · ${size(picked.values.sumOf { it.size })}")
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Button({ actions.trash(picked.values.toList()); picked = emptyMap() }, Modifier.fillMaxWidth().height(56.dp)) {
+                    Text("🗑 У кошик: ${picked.size} · ${size(picked.values.sumOf { it.size })}")
+                }
+                TextButton({ picked = emptyMap() }, Modifier.fillMaxWidth()) { Text("Зняти вибір") }
             }
         }
     }
@@ -295,7 +421,10 @@ private fun AppList(apps: List<AppItem>, shell: Boolean, actions: Actions) {
             val max = shown.maxOfOrNull(value) ?: 0
             items(shown, key = { it.pkg }) {
                 val last = if (it.lastUsed > 0) "запуск ${ago(it.lastUsed)}" else "запусків не видно"
-                Entry(it.label, "дані ${size(it.data)} · кеш ${size(it.cache)} · $last", value(it), max) { open = it }
+                Entry(
+                    it.label, "дані ${size(it.data)} · кеш ${size(it.cache)}\n$last", value(it), max,
+                    leading = { AppIcon(it.pkg) }
+                ) { open = it }
             }
         }
     }
@@ -328,7 +457,10 @@ private fun TrashList(items: List<Trashed>, actions: Actions) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp)) {
             if (items.isEmpty()) item { Text("Кошик порожній") }
             items(items, key = { it.slot }) {
-                Entry(it.origin.substringAfterLast('/'), "${short(it.origin)} · торкніться, щоб відновити", it.size, items.maxOf { t -> t.size }) {
+                Entry(
+                    it.origin.substringAfterLast('/'), "Торкніться, щоб відновити\n${short(it.origin)}",
+                    it.size, items.maxOf { t -> t.size }, leading = { Badge("↩") }
+                ) {
                     actions.restore(it)
                 }
             }

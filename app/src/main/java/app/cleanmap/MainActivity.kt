@@ -16,6 +16,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,26 +49,49 @@ fun App(resumes: Int) {
     }
     val shizuku = remember(resumes) { Shizu.state() }
     var scan by remember { mutableStateOf(Scan()) }
-    var busy by remember { mutableStateOf(false) }
-    var round by remember { mutableIntStateOf(0) }
+    var progress by remember { mutableStateOf(Progress()) }
+    var working by remember { mutableStateOf(false) }
+    var filesRound by remember { mutableIntStateOf(0) }
+    var appsRound by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(filesOk, usageOk, shizuku, round, resumes) {
-        busy = true
-        scan = withContext(Dispatchers.IO) {
-            val (total, free) = Scanner.space()
-            val files = if (filesOk) Scanner.files() else emptyList()
-            val apps = if (usageOk) Scanner.apps(ctx) else emptyList()
-            val categories = files.groupBy { category(it.name) }
-                .mapValues { e -> e.value.sumOf { it.size } }.toMutableMap()
-            if (apps.isNotEmpty()) categories["Застосунки"] = apps.sumOf { it.total }
-            // Shown separately: app sizes from Android may already include these folders
-            runCatching { Shizu.service()?.scanAndroidDirs() }.getOrNull()?.let { rows ->
-                categories["Android/data та obb"] = rows.sumOf { it.split('|')[1].toLong() }
-            }
-            Scan(total, free, files, apps, categories)
-        }
-        busy = false
+    LaunchedEffect(resumes) {
+        val (total, free) = Scanner.space()
+        scan = scan.copy(total = total, free = free)
     }
+    LaunchedEffect(filesOk, filesRound) {
+        if (!filesOk) return@LaunchedEffect
+        if (scan.files.isEmpty()) {
+            val old = withContext(Dispatchers.IO) { Cache.load(ctx) }
+            scan = scan.copy(files = old)
+        }
+        progress = progress.copy(files = true)
+        val files = withContext(Dispatchers.IO) {
+            Scanner.files { count, bytes -> progress = progress.copy(fileCount = count, fileBytes = bytes) }
+                .also { Cache.save(ctx, it) }
+        }
+        val (total, free) = Scanner.space()
+        scan = scan.copy(total = total, free = free, files = files)
+        progress = progress.copy(files = false)
+    }
+    LaunchedEffect(usageOk, appsRound) {
+        if (!usageOk) return@LaunchedEffect
+        progress = progress.copy(apps = true)
+        val apps = withContext(Dispatchers.IO) {
+            Scanner.apps(ctx) { done, all -> progress = progress.copy(appDone = done, appAll = all) }
+        }
+        scan = scan.copy(apps = apps)
+        progress = progress.copy(apps = false)
+    }
+    LaunchedEffect(shizuku, filesRound) {
+        if (shizuku != Shizu.State.READY) return@LaunchedEffect
+        progress = progress.copy(android = true)
+        val rows = withContext(Dispatchers.IO) { runCatching { Shizu.service()?.scanAndroidDirs() }.getOrNull() }
+        if (rows != null) scan = scan.copy(androidDirs = rows.sumOf { it.split('|')[1].toLong() })
+        progress = progress.copy(android = false)
+    }
+    // Coming back from a system page may mean an app was removed or cleared
+    var leftForApp by remember { mutableStateOf(false) }
+    LaunchedEffect(resumes) { if (leftForApp) { leftForApp = false; appsRound++ } }
 
     fun open(action: String, own: Boolean = true) {
         val uri = if (own) Uri.parse("package:${ctx.packageName}") else null
@@ -76,26 +101,29 @@ fun App(resumes: Int) {
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
     var trash by remember { mutableStateOf(emptyList<Trashed>()) }
-    LaunchedEffect(filesOk, round) { if (filesOk) trash = withContext(Dispatchers.IO) { Trash.list() } }
+    LaunchedEffect(filesOk, filesRound) { if (filesOk) trash = withContext(Dispatchers.IO) { Trash.list() } }
 
     fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
     fun work(block: suspend () -> Unit) {
         scope.launch {
-            busy = true
+            working = true
             runCatching { block() }.onFailure { toast("Не вдалося: ${it.message}") }
-            busy = false
-            round++
+            working = false
         }
     }
     fun shell(done: String, block: (IShellService) -> Boolean) = work {
         val ok = withContext(Dispatchers.IO) { Shizu.service()?.let(block) == true }
         toast(if (ok) done else "Не вдалося. Перевірте Shizuku")
+        appsRound++
     }
 
     val actions = Actions(
         trash = { items ->
             work {
                 val moved = withContext(Dispatchers.IO) { Trash.put(ctx, items) }
+                val gone = moved.map { it.origin }
+                scan = scan.copy(files = scan.files.filterNot { f -> gone.any { f.path == it || f.path.startsWith("$it/") } })
+                trash = withContext(Dispatchers.IO) { Trash.list() }
                 if (moved.size < items.size) toast("Не переміщено: ${items.size - moved.size}")
                 if (moved.isNotEmpty()) scope.launch {
                     val result = snack.showSnackbar(
@@ -103,6 +131,7 @@ fun App(resumes: Int) {
                     )
                     if (result == SnackbarResult.ActionPerformed) work {
                         withContext(Dispatchers.IO) { moved.forEach { Trash.restore(ctx, it) } }
+                        filesRound++
                     }
                 }
             }
@@ -110,22 +139,37 @@ fun App(resumes: Int) {
         restore = { item ->
             work {
                 if (!withContext(Dispatchers.IO) { Trash.restore(ctx, item) }) toast("Не вдалося відновити")
+                filesRound++
             }
         },
-        erase = { items -> work { withContext(Dispatchers.IO) { Trash.erase(items) } } },
-        settings = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it"))) },
-        uninstall = { ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$it"))) },
+        erase = { items ->
+            work {
+                trash = withContext(Dispatchers.IO) { Trash.erase(items); Trash.list() }
+                val (total, free) = Scanner.space()
+                scan = scan.copy(total = total, free = free)
+            }
+        },
+        settings = { leftForApp = true; ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it"))) },
+        uninstall = { leftForApp = true; ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$it"))) },
         clearCache = { pkg -> shell("Зовнішній кеш очищено") { it.clearExternalCache(pkg) } },
         clearData = { pkg -> shell("Дані очищено") { it.clearData(pkg) } },
-        trimCaches = { shell("Кеш очищено") { it.trimCaches() } }
+        trimCaches = { shell("Кеш очищено") { it.trimCaches() } },
+        view = { path ->
+            runCatching {
+                val file = java.io.File(path)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure { toast("Нічим відкрити цей файл") }
+        }
     )
 
     Screen(
-        scan = scan, busy = busy, filesOk = filesOk, usageOk = usageOk, shizuku = shizuku,
-        onRefresh = { round++ },
+        scan = scan, progress = progress, working = working, filesOk = filesOk, usageOk = usageOk, shizuku = shizuku,
+        onRefresh = { filesRound++; appsRound++ },
         onFilesPermission = { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) },
         onUsagePermission = { open(Settings.ACTION_USAGE_ACCESS_SETTINGS, own = false) },
-        onShizuku = { if (shizuku == Shizu.State.NO_PERMISSION) Shizuku.requestPermission(1) else round++ },
+        onShizuku = { if (shizuku == Shizu.State.NO_PERMISSION) Shizuku.requestPermission(1) else filesRound++ },
         trash = trash, snack = snack, actions = actions
     )
 }

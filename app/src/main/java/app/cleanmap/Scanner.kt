@@ -8,6 +8,11 @@ import android.os.Process
 import android.os.StatFs
 import android.os.storage.StorageManager
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Files
 
 data class FileItem(val path: String, val name: String, val size: Long, val modified: Long)
@@ -19,7 +24,7 @@ data class AppItem(
 data class Scan(
     val total: Long = 0, val free: Long = 0,
     val files: List<FileItem> = emptyList(), val apps: List<AppItem> = emptyList(),
-    val categories: Map<String, Long> = emptyMap()
+    val androidDirs: Long = 0
 )
 
 fun category(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
@@ -27,27 +32,48 @@ fun category(name: String) = when (name.substringAfterLast('.', "").lowercase())
     "mp4", "mkv", "mov", "avi", "webm" -> "Відео"
     "mp3", "flac", "m4a", "ogg", "wav", "opus" -> "Аудіо"
     "apk", "apks", "xapk" -> "APK"
-    "zip", "rar", "7z", "tar", "gz", "iso" -> "Архіви"
+    "zip", "rar", "7z", "tar", "gz" -> "Архіви"
+    "iso", "obb", "pak", "bin", "dat", "big", "vpk", "wad", "nsp", "xci", "cso", "chd", "pkg" -> "Ігри та образи"
     "pdf", "doc", "docx", "xls", "xlsx", "txt", "epub" -> "Документи"
     else -> "Інші файли"
 }
 
 object Scanner {
-    fun files(root: File = Environment.getExternalStorageDirectory()): List<FileItem> =
-        root.walkTopDown()
-            .onEnter { !Files.isSymbolicLink(it.toPath()) && it != File(root, "Android/data") && it != File(root, "Android/obb") && it.path != TRASH }
-            .filter { it.isFile }
-            .map { FileItem(it.path, it.name, it.length(), it.lastModified()) }
-            .toList()
-            .sortedByDescending { it.size }
+    fun files(onProgress: (Int, Long) -> Unit): List<FileItem> {
+        val root = Environment.getExternalStorageDirectory().toPath()
+        val skip = setOf("$root/Android/data", "$root/Android/obb", TRASH)
+        val out = ArrayList<FileItem>()
+        var bytes = 0L
+        // walkFileTree reads each file's attributes once, much faster than File.walk
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) =
+                if (dir.toString() in skip) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
 
-    fun apps(ctx: Context): List<AppItem> {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isRegularFile) {
+                    out.add(FileItem(file.toString(), file.fileName.toString(), attrs.size(), attrs.lastModifiedTime().toMillis()))
+                    bytes += attrs.size()
+                    if (out.size % 500 == 0) onProgress(out.size, bytes)
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: IOException) = FileVisitResult.CONTINUE
+        })
+        onProgress(out.size, bytes)
+        out.sortByDescending { it.size }
+        return out
+    }
+
+    fun apps(ctx: Context, onProgress: (Int, Int) -> Unit): List<AppItem> {
         val pm = ctx.packageManager
         val stats = ctx.getSystemService(StorageStatsManager::class.java)
         val now = System.currentTimeMillis()
         val used = ctx.getSystemService(UsageStatsManager::class.java)
             .queryAndAggregateUsageStats(now - 365L * 86_400_000, now)
-        return pm.getInstalledApplications(0).mapNotNull { info ->
+        val installed = pm.getInstalledApplications(0)
+        return installed.mapIndexedNotNull { i, info ->
+            onProgress(i + 1, installed.size)
             runCatching {
                 val s = stats.queryStatsForPackage(StorageManager.UUID_DEFAULT, info.packageName, Process.myUserHandle())
                 AppItem(
@@ -61,4 +87,32 @@ object Scanner {
 
     fun space(): Pair<Long, Long> =
         StatFs(Environment.getDataDirectory().path).let { it.totalBytes to it.availableBytes }
+}
+
+/** Last results on disk, so the next launch shows something at once. */
+object Cache {
+    fun save(ctx: Context, files: List<FileItem>) = runCatching {
+        File(ctx.cacheDir, "files.tsv").bufferedWriter().use { w ->
+            files.forEach { if ('\n' !in it.path && '\t' !in it.path) w.appendLine("${it.size}\t${it.modified}\t${it.path}") }
+        }
+    }
+
+    fun load(ctx: Context): List<FileItem> = runCatching {
+        File(ctx.cacheDir, "files.tsv").readLines().map {
+            val (size, time, path) = it.split('\t')
+            FileItem(path, path.substringAfterLast('/'), size.toLong(), time.toLong())
+        }
+    }.getOrDefault(emptyList())
+}
+
+data class Progress(
+    val files: Boolean = false, val fileCount: Int = 0, val fileBytes: Long = 0,
+    val apps: Boolean = false, val appDone: Int = 0, val appAll: Int = 0,
+    val android: Boolean = false
+) {
+    val running get() = files || apps || android
+    fun short() = listOfNotNull(
+        "файли: $fileCount".takeIf { files }, "програми: $appDone з $appAll".takeIf { apps },
+        "дані ігор".takeIf { android }
+    ).joinToString(" · ", "⏳ Сканую ")
 }
