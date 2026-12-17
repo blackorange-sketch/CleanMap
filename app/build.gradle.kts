@@ -12,7 +12,7 @@ android {
         targetSdk = 35
         val build = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
-        versionName = "0.3.$build"
+        versionName = "0.4.$build"
     }
     // A private key from repository secrets when present, otherwise the test key in the repo
     signingConfigs {

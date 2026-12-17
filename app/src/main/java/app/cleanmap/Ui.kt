@@ -80,7 +80,7 @@ fun Screen(
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
-            TopAppBar(title = { Text(titles[tab]) }, actions = {
+            if (tab == 0) TopAppBar(title = { Text(titles[tab]) }, actions = {
                 FilledTonalButton(onRefresh, Modifier.padding(end = 12.dp), enabled = !progress.running) {
                     Text(if (progress.running) "Сканую…" else "Оновити")
                 }
@@ -96,7 +96,7 @@ fun Screen(
                 tabs.forEachIndexed { i, (name, icon) ->
                     NavigationBarItem(
                         selected = tab == i, onClick = { tab = i },
-                        icon = { Icon(painterResource(icon), null, Modifier.size(34.dp)) },
+                        icon = { Icon(painterResource(icon), null, Modifier.size(28.dp)) },
                         label = { Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
                     )
                 }
@@ -170,9 +170,9 @@ private fun Header(text: String) =
 
 @Composable
 private fun Badge(symbol: String) = Box(
-    Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+    Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
     contentAlignment = Alignment.Center
-) { Text(symbol, style = MaterialTheme.typography.headlineSmall) }
+) { Text(symbol, style = MaterialTheme.typography.titleLarge) }
 
 /** Photo or video preview, app icon, or a type symbol. */
 @Composable
@@ -189,7 +189,7 @@ private fun Preview(node: Node) {
         }
     }
     image?.let {
-        Image(it, null, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+        Image(it, null, Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
     } ?: Badge(if (node.dir) "📁" else emoji(kind))
 }
 
@@ -201,7 +201,7 @@ private fun AppIcon(pkg: String) {
             runCatching { pm.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap() }.getOrNull()
         }
     }
-    image?.let { Image(it, null, Modifier.size(52.dp)) } ?: Badge("📱")
+    image?.let { Image(it, null, Modifier.size(42.dp)) } ?: Badge("📱")
 }
 
 @Composable
@@ -268,19 +268,22 @@ private fun Entry(
         label = "card"
     )
     Card(
-        modifier.fillMaxWidth().padding(vertical = 4.dp).clip(CardDefaults.shape)
+        modifier.fillMaxWidth().padding(vertical = 2.dp).clip(CardDefaults.shape)
             .combinedClickable(onClick = onClick, onLongClick = onCheck),
         colors = CardDefaults.cardColors(containerColor = color)
     ) {
-        Row(Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             leading()
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text(size(bytes), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                }
                 if (subtitle.isNotEmpty()) Text(
-                    subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
+                    subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
                 )
-                Text(size(bytes), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-                LinearProgressIndicator(progress = { part }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                LinearProgressIndicator(progress = { part }, modifier = Modifier.fillMaxWidth().padding(top = 3.dp).height(3.dp))
             }
             if (onCheck != null) Checkbox(selected, { onCheck() }) else Spacer(Modifier.width(8.dp))
         }
@@ -290,7 +293,7 @@ private fun Entry(
 @Composable
 private fun Chips(names: List<String>, selected: Int, onSelect: (Int) -> Unit) =
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         names.forEachIndexed { i, n -> FilterChip(selected == i, { onSelect(i) }, { Text(n) }) }
@@ -354,26 +357,29 @@ private fun Files(
     }
 
     Column {
-        Chips(listOf("Папки", "Найбільші", "Старі"), mode, onMode)
-        if (mode == 2) Chips(listOf("3 міс+", "6 міс+", "Рік+"), age) { age = it }
-        if (mode != 0) {
-            val types = listOf("Усі типи", "Фото", "Відео", "Ігри та образи", "Архіви", "APK", "Аудіо", "Документи", "Інші файли")
-            Chips(types, types.indexOf(type).coerceAtLeast(0)) { onType(if (it == 0) null else types[it]) }
-        } else Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (folder != ROOT) TextButton({ onFolder(folder.substringBeforeLast('/')) }) { Text("← Назад") }
-            Text(short(folder), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Text(
-            "Галочка: вибрати для видалення. Дотик: відкрити.", Modifier.padding(horizontal = 16.dp),
-            style = MaterialTheme.typography.bodySmall
-        )
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            item("filters") {
+                Column {
+                    Chips(listOf("Папки", "Найбільші", "Старі"), mode, onMode)
+                    if (mode != 0) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val types = listOf("Усі типи", "Фото", "Відео", "Ігри та образи", "Архіви", "APK", "Аудіо", "Документи", "Інші файли")
+                        Menu(type ?: types[0], types) { onType(if (it == 0) null else types[it]) }
+                        if (mode == 2) {
+                            val ages = listOf("3 міс+", "6 міс+", "Рік+")
+                            Menu(ages[age], ages) { age = it }
+                        }
+                    } else Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (folder != ROOT) TextButton({ onFolder(folder.substringBeforeLast('/')) }) { Text("← Назад") }
+                        Text(short(folder), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
             val max = nodes.firstOrNull()?.size ?: 0
-            if (nodes.isEmpty()) item { Text(if (busy) "Зачекайте, ще сканую…" else "Тут нічого немає") }
+            if (nodes.isEmpty()) item { Text(if (busy) "Зачекайте, ще сканую…" else "Тут нічого немає", Modifier.padding(8.dp)) }
             items(nodes, key = { it.path }) { n ->
                 val date = if (n.modified > 0) ago(n.modified) else "потрібен Shizuku"
                 val parent = short(n.path.substringBeforeLast('/')).split('/').takeLast(2).joinToString("/")
-                val sub = if (n.dir) "Папка · відкрити ›" else if (mode == 0) date else "📁 $parent · $date"
+                val sub = if (n.dir) "Папка ›" else if (mode == 0) date else "$date · $parent"
                 Entry(
                     n.name, sub, n.size, max, Modifier.animateItem(),
                     selected = n.path in picked, onCheck = { toggle(n) }, leading = { Preview(n) },
@@ -384,13 +390,22 @@ private fun Files(
             }
         }
         AnimatedVisibility(picked.isNotEmpty()) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Button({ actions.trash(picked.values.toList()); picked = emptyMap() }, Modifier.fillMaxWidth().height(56.dp)) {
-                    Text("🗑 У кошик: ${picked.size} · ${size(picked.values.sumOf { it.size })}")
+            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ picked = emptyMap() }) { Text("✕ Зняти") }
+                Button({ actions.trash(picked.values.toList()); picked = emptyMap() }, Modifier.weight(1f)) {
+                    Text("У кошик: ${picked.size} · ${size(picked.values.sumOf { it.size })}", maxLines = 1)
                 }
-                TextButton({ picked = emptyMap() }, Modifier.fillMaxWidth()) { Text("Зняти вибір") }
             }
         }
+    }
+}
+
+@Composable
+private fun Menu(label: String, options: List<String>, onSelect: (Int) -> Unit) = Box {
+    var open by remember { mutableStateOf(false) }
+    OutlinedButton({ open = true }) { Text("$label ▾") }
+    DropdownMenu(open, { open = false }) {
+        options.forEachIndexed { i, name -> DropdownMenuItem({ Text(name) }, { open = false; onSelect(i) }) }
     }
 }
 
@@ -412,20 +427,22 @@ private fun AppList(apps: List<AppItem>, shell: Boolean, actions: Actions) {
     val shown = remember(apps, sort) {
         if (sort == 3) apps.filter { !it.system }.sortedBy { it.lastUsed } else apps.sortedByDescending(value)
     }
-    Column {
-        Chips(listOf("Разом", "Кеш", "Дані", "Давні"), sort) { sort = it }
-        if (shell) OutlinedButton(actions.trimCaches, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Text("Очистити весь кеш · ${size(apps.sumOf { it.cache })}")
-        }
-        LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            val max = shown.maxOfOrNull(value) ?: 0
-            items(shown, key = { it.pkg }) {
-                val last = if (it.lastUsed > 0) "запуск ${ago(it.lastUsed)}" else "запусків не видно"
-                Entry(
-                    it.label, "дані ${size(it.data)} · кеш ${size(it.cache)}\n$last", value(it), max,
-                    leading = { AppIcon(it.pkg) }
-                ) { open = it }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+        item("filters") {
+            Column {
+                Chips(listOf("Разом", "Кеш", "Дані", "Давні"), sort) { sort = it }
+                if (shell) TextButton(actions.trimCaches, Modifier.padding(horizontal = 4.dp)) {
+                    Text("Очистити весь кеш · ${size(apps.sumOf { it.cache })}")
+                }
             }
+        }
+        val max = shown.maxOfOrNull(value) ?: 0
+        items(shown, key = { it.pkg }) {
+            val last = if (it.lastUsed > 0) ago(it.lastUsed) else "не запускали"
+            Entry(
+                it.label, "кеш ${size(it.cache)} · $last", value(it), max,
+                leading = { AppIcon(it.pkg) }
+            ) { open = it }
         }
     }
     open?.let { app ->
