@@ -75,7 +75,7 @@ fun Screen(
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var folder by rememberSaveable { mutableStateOf(ROOT) }
     BackHandler(tab != 0 && (tab != 1 || mode != 0 || folder == ROOT)) { tab = 0 }
-    val titles = listOf("CleanMap", "Файли", "Застосунки", "Кошик")
+    val titles = listOf("CleanMap", "Файли", "Програми", "Кошик", "Фото")
 
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
@@ -89,15 +89,15 @@ fun Screen(
         bottomBar = {
             NavigationBar {
                 val tabs = listOf(
-                    "Огляд" to R.drawable.nav_home, "Файли" to R.drawable.nav_files,
-                    "Програми" to R.drawable.nav_apps,
-                    (if (trash.isEmpty()) "Кошик" else "Кошик (${trash.size})") to R.drawable.nav_trash
+                    Triple(0, "Огляд", R.drawable.nav_home), Triple(1, "Файли", R.drawable.nav_files),
+                    Triple(4, "Фото", R.drawable.nav_photos), Triple(2, "Програми", R.drawable.nav_apps),
+                    Triple(3, if (trash.isEmpty()) "Кошик" else "Кошик (${trash.size})", R.drawable.nav_trash)
                 )
-                tabs.forEachIndexed { i, (name, icon) ->
+                tabs.forEach { (id, name, icon) ->
                     NavigationBarItem(
-                        selected = tab == i, onClick = { tab = i },
+                        selected = tab == id, onClick = { tab = id },
                         icon = { Icon(painterResource(icon), null, Modifier.size(28.dp)) },
-                        label = { Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+                        label = { Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -138,6 +138,7 @@ fun Screen(
                         type, { type = it }, actions
                     )
                     2 -> AppList(scan.apps, shizuku == Shizu.State.READY, actions)
+                    4 -> Photos(scan.files, scan.apps, progress.files, actions)
                     else -> TrashList(trash, actions)
                 }
             }
